@@ -6,25 +6,42 @@ import time
 import random
 import threading
 import keyboard
+import pygetwindow as gw
 
 # 圖片路徑
 ROD_ICON = 'image/rod_icon.png'                     # 釣竿圖示
 EXCLAMATION_IMG = 'image/exclamation.png'           # 上鉤圖示
 CAUGHT_IMG = 'image/caught.png'                     # 捕獲圖示
 FIRST_CAUGHT_IMG = 'image/first_caught.png'         # 首次捕獲圖示
-YOU_INDICATOR = 'image/you_indicator.png'           # 判斷遊戲畫面
 F_FISHING_UI = 'image/F_fishing_ui.png'             # 判斷是否持竿
 FISHING_ACTIVE_UI = 'image/fishing_active_ui.png'   # 判斷是否釣魚中
 
-THRESHOLD = 0.8  # 辨識圖片的相似度閾值
+# 辨識相似度閾值
+THRESHOLD = 0.75
 
 IS_PAUSED = False  # 全域暫停狀態標記
+
+
+def is_game_active(window_titles=["Party Animals", "猛獸派對"]):
+    """
+    檢查當前焦點視窗是否為遊戲視窗。
+    """
+    try:
+        active_window = gw.getActiveWindow()
+        if active_window and active_window.title:
+            active_title = active_window.title.lower()
+            for title in window_titles:
+                if title.lower() in active_title:
+                    return True
+            return False, active_window.title
+        return False, "（無法取得視窗標題）"
+    except Exception as e:
+        return False, f"異常: {e}"
 
 
 def is_caught():
     """
     檢查是否出現任何一種結算畫面
-    只要偵測到「你釣到了」或「首次捕獲」其一，即回傳 True
     """
     return locate_image(CAUGHT_IMG) or locate_image(FIRST_CAUGHT_IMG)
 
@@ -71,7 +88,10 @@ def click_left(duration=0.01):
 
 
 def locate_image(template_path, confidence=THRESHOLD):
-    """判斷圖片是否存在"""
+    """
+    圖片辨識：
+    將截圖與樣板皆轉為灰階，減少背景顏色與光源變化的干擾。
+    """
     try:
         screenshot = pyautogui.screenshot()
         screen_np = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
@@ -79,7 +99,12 @@ def locate_image(template_path, confidence=THRESHOLD):
         if template is None:
             return False
 
-        result = cv2.matchTemplate(screen_np, template, cv2.TM_CCOEFF_NORMED)
+        # 轉換為灰階
+        screen_gray = cv2.cvtColor(screen_np, cv2.COLOR_BGR2GRAY)
+        template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+
+        result = cv2.matchTemplate(
+            screen_gray, template_gray, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, _ = cv2.minMaxLoc(result)
         return max_val >= confidence
     except Exception as e:
@@ -88,7 +113,7 @@ def locate_image(template_path, confidence=THRESHOLD):
 
 
 def locate_image_center(template_path, confidence=THRESHOLD):
-    """尋找圖片並回傳其中心的 (x, y) 座標"""
+    """尋找圖片並回傳其中心的 (x, y) 座標（採用灰階優化）"""
     try:
         screenshot = pyautogui.screenshot()
         screen_np = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
@@ -97,11 +122,16 @@ def locate_image_center(template_path, confidence=THRESHOLD):
             print(f"無法讀取範本圖：{template_path}")
             return None
 
-        result = cv2.matchTemplate(screen_np, template, cv2.TM_CCOEFF_NORMED)
+        # 轉換為灰階
+        screen_gray = cv2.cvtColor(screen_np, cv2.COLOR_BGR2GRAY)
+        template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+
+        result = cv2.matchTemplate(
+            screen_gray, template_gray, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(result)
 
         if max_val >= confidence:
-            h, w, _ = template.shape
+            h, w = template_gray.shape
             center_x = max_loc[0] + w // 2
             center_y = max_loc[1] + h // 2
             return (center_x, center_y)
@@ -126,7 +156,7 @@ def check_and_equip_rod():
     pydirectinput.keyDown('c')
     time.sleep(0.5)
 
-    rod_pos = locate_image_center(ROD_ICON, confidence=0.75)
+    rod_pos = locate_image_center(ROD_ICON, confidence=0.7)
 
     if rod_pos:
         x, y = rod_pos
@@ -153,9 +183,15 @@ def main():
 
     while True:
         check_pause()
+        active_status = is_game_active()
+        if isinstance(active_status, tuple):
+            is_active, current_title = active_status
+        else:
+            is_active = active_status
+            current_title = ""
 
-        if not locate_image(YOU_INDICATOR, confidence=0.75):
-            print("【系統】未偵測到遊戲視窗，暫停操作")
+        if not is_active:
+            print(f"【系統】當前視窗為：'{current_title}'，非遊戲視窗，暫停操作")
             time.sleep(2.0)
             continue
 
@@ -177,7 +213,7 @@ def main():
 
         while time.time() - start_cast_check < 4.0:
             check_pause()
-            if locate_image(FISHING_ACTIVE_UI, confidence=0.8):
+            if locate_image(FISHING_ACTIVE_UI, confidence=0.75):
                 print("【拋竿成功】")
                 cast_success = True
                 break
@@ -196,7 +232,7 @@ def main():
         while not bite_detected:
             check_pause()
 
-            if not locate_image(FISHING_ACTIVE_UI, confidence=0.8):
+            if not locate_image(FISHING_ACTIVE_UI, confidence=0.75):
                 if locate_image(EXCLAMATION_IMG):
                     bite_detected = True
                     break
@@ -230,8 +266,8 @@ def main():
                 if IS_PAUSED:
                     time.sleep(0.1)
                     continue
-                click_left(duration=0.005)
-                time.sleep(0.01)
+                click_left(duration=0.01)
+                time.sleep(0.005)
 
         click_thread = threading.Thread(target=fast_click_worker)
         click_thread.start()
@@ -240,12 +276,12 @@ def main():
         while True:
             check_pause()
 
-            if is_caught() or not locate_image(FISHING_ACTIVE_UI, confidence=0.8):
+            if is_caught() or not locate_image(FISHING_ACTIVE_UI, confidence=0.75):
                 print("【收魚確認】")
                 stop_reeling_event.set()
                 break
 
-            if time.time() - reel_start_time > 30:
+            if time.time() - reel_start_time > 60:
                 print("【異常】收線超時")
                 stop_reeling_event.set()
                 break
